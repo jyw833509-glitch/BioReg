@@ -93,6 +93,8 @@ test("saved digest uses system summary and watchlist match evidence without rege
   const digest = {
     id: "digest",
     digest_date: "2026-01-01",
+    window_start: new Date("2026-01-01"),
+    window_end: new Date("2026-01-02"),
     generated_at: new Date(),
     summary: {
       new_count: 0,
@@ -103,6 +105,7 @@ test("saved digest uses system summary and watchlist match evidence without rege
   const before = JSON.stringify(digest);
   const db = {
     dailyDigest: { findUnique: async () => digest },
+    changeEvent: { findMany: async () => [] },
   } as unknown as Db;
   const q = promptRequest.parse({
     kind: "digest",

@@ -101,6 +101,7 @@ export default async function Page({
         sources={data.sources}
         watchlists={data.watchlists}
         changeEvents={data.changeEvents}
+        officialPairs={data.officialComparisons}
         dashboard={data.dashboard}
         topicCounts={data.topicCounts}
         pageInfo={data.pagination}

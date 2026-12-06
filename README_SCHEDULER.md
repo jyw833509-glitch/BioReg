@@ -1,6 +1,6 @@
 # Scheduler & Cloud Automation
 
-统一入口：`npm run sync -- all`。复用六个 Phase 4 Adapter，默认 incremental，逐来源顺序执行。不会绕过 EMA/CDE 官网限制。
+统一入口：`npm run sync -- all`。复用现有八个来源 Adapter，默认 incremental，逐来源顺序执行。不会绕过官网访问限制。
 
 ## 运行命令
 
@@ -10,11 +10,13 @@ npm run sync -- all --mode incremental --trigger manual
 npm run sync -- cde --mode incremental --trigger manual
 npm run sync -- all --mode incremental --due --trigger scheduled
 npm run sync -- pmda --mode initial --dry-run
+npm run sync -- ema,fda --focus-only --capture-documents --limit 40 --trigger manual
+npx tsx scripts/reassess-changes.ts
 ```
 
-`sync:prepare` 执行迁移并幂等初始化六个 Source，不导入 Mock。Initial 只允许显式手动运行；scheduled + initial 会拒绝。Dry-run 不写数据库、不创建任务/SyncLog、不更新时间，预览摘要仅保存本地文件。
+`sync:prepare` 执行迁移并幂等初始化八个 Source，不导入 Mock。生产迁移前须完成加密备份、隔离恢复验证与 CI。Initial 只允许显式手动运行；scheduled + initial 会拒绝。Dry-run 不写数据库、不创建任务/SyncLog、不更新时间，预览摘要仅保存本地文件。
 
-limit 默认 8，允许 1–100；工作流使用 8。max-pages 1–4。start-date 只接受完整日期。用户也可用 sync:fda / sync:ema / sync:nmpa / sync:cde / sync:ich / sync:pmda。
+limit 手动默认 8，允许 1–100；计划任务使用 40。start-date 只接受完整日期。重点范围限 EMA/FDA 中按标题规则识别的抗体、生物类似药及相关 CMC 文件，不代表全部生物药法规。
 
 ## 频率配置
 
@@ -24,7 +26,7 @@ limit 默认 8，允许 1–100；工作流使用 8。max-pages 1–4。start-da
 | --- | --- | --- | --- | --- | --- |
 | 12h | 12h | 12h | 12h | 24h | 24h |
 
-工作流唯一 cron 为 `17 * * * *`（UTC 每小时第 17 分钟唤醒）。Scheduler 按最近**尝试**时间判断是否到期；失败不会导致每小时重新抓取同源。未到期/禁用/运行中分别记录 SKIPPED_NOT_DUE / SKIPPED_DISABLED / SKIPPED_RUNNING。重新启用 DISABLED 来源会尝试同步。
+既有 Regulatory Sync 工作流每周一 01:17 UTC 轮转全部来源，其他时间每 6 小时唤醒 EMA/FDA 重点队列。重点正文成功核查后 24 小时到期，失败后 6 小时可重试；超过 72 小时或尚无成功正文基线的文件在首页标出。队列按最近成功时间优先，受每次 limit 约束。重点任务不推进全来源轮转的检查时间或游标，不抹去先前来源异常。
 
 GitHub schedule 只在默认分支运行，可能延迟；公开仓库长期无活动时可能停用计划任务。它不是精确时钟 SLA。[GitHub 官方说明](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 
@@ -38,7 +40,15 @@ GitHub schedule 只在默认分支运行，可能延迟；公开仓库长期无�
 4. 先手动运行 Regulatory Sync，检查逐源摘要与数据库数据。只有代码验证工作流通过，不代表真实法规已在云端运行。
 5. 在仓库 Variables 设置 **REGULATORY_SYNC_ENABLED=true** 开启计划任务。未设置时计划任务跳过，手动执行仍可用。
 
-当前用户尚未创建云数据库和网页托管。上述是可执行配置，不是已上线声明。需要两者实际部署后验证“电脑关闭仍运行”。本地数据库不能作为关闭电脑后的云端数据源。
+现有生产架构使用 GitHub Actions → Supabase → Netlify。计划任务是否实际运行，以 Actions、SyncJob 和文件核查时间为准；工作流绿色不代表所有来源完整成功。
+
+## 变化证据与官方历史
+
+首次收录、资料补齐、采集差异、已核实官方修订分别展示。首次取得正文或日期不产生高优先级修订。确认修订需要同一官方文件系列的前后完整可提取 PDF、文件哈希、相同解析范围，以及新文件载明的替代关系；输出文字差异及物理 PDF 页码，不自动判断用户必须调整工艺或申报。
+
+EMA 官方历史文件复用不可变 RegulationVersion 保存为 `archive:` 版本；重复同步按文件哈希去重。历史补存不产生今日 ChangeEvent，不覆盖当前法规事实。扫描件、解析不完整、缺少官方替代证据时保留限制，不声称取得全文或确认修订。
+
+`reassess-changes.ts` 仅追加 ChangeAssessment，保留原始事件与版本；页面、通知、汇总、报告及 AI 上下文读取复核结果。历史汇总仅在读取时投影，不覆写保存的数据。官方历史对比与系统记录版本分开展示。
 
 ## 健康与结果
 

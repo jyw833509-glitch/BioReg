@@ -41,8 +41,8 @@ for (const [field, value, expected] of [
 ] as const)
   test(`detect ${expected}`, () => {
     assert.ok(
-      detectChange(base, { ...base, [field]: value }).change_types.includes(
-        expected,
+      detectChange(base, { ...base, [field]: value }).changed_fields.some(
+        (f) => f.field === field,
       ),
     );
   });
@@ -52,13 +52,13 @@ for (const [before, after, expected] of [
   ["EFFECTIVE", "WITHDRAWN", "DOCUMENT_WITHDRAWN"],
   ["EFFECTIVE", "SUPERSEDED", "DOCUMENT_SUPERSEDED"],
 ] as const)
-  test(`${before} to ${after} is high severity`, () => {
+  test(`${before} to ${after} requires official revision evidence (${expected})`, () => {
     const d = detectChange(
       { ...base, status: before },
       { ...base, status: after },
     );
-    assert.ok(d.change_types.includes(expected));
-    assert.equal(d.severity, "HIGH");
+    assert.ok(d.change_types.includes("CAPTURE_DIFFERENCE"));
+    assert.equal(d.severity, "LOW");
   });
 for (const [a, b, kind] of [
   ["A\n\nB", "A\n\nNew\n\nB", "Added"],
@@ -117,7 +117,8 @@ test("downloaded file content hash detects same URL replacement", () => {
     ...old,
     source_metadata: { file_content_hash: "b" },
   });
-  assert.ok(d.change_types.includes("CONTENT_CHANGED"));
+  assert.ok(d.change_types.includes("CAPTURE_DIFFERENCE"));
+  assert.ok(d.changed_fields.some((f) => f.field === "file_content_hash"));
 });
 for (const [title, content] of [
   ["Access denied", "Forbidden"],
@@ -129,14 +130,14 @@ for (const [title, content] of [
     assert.throws(() => assertOfficialContent(title, content)),
   );
 
-test("attachment additions and removals are medium severity", () => {
+test("attachment additions and removals alone do not prove a regulatory revision", () => {
   for (const attachment_urls of [
     [],
     [...base.attachment_urls, "https://example.com/supplement.docx"],
   ]) {
     const d = detectChange(base, { ...base, attachment_urls });
-    assert.ok(d.change_types.includes("ATTACHMENT_CHANGED"));
-    assert.equal(d.severity, "MEDIUM");
+    assert.ok(d.changed_fields.some((f) => f.field === "attachment_urls"));
+    assert.equal(d.severity, "LOW");
   }
 });
 test("date serialization and absent optional arrays do not create false versions", () => {

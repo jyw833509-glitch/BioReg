@@ -6,6 +6,7 @@ import { regulationJsonDto } from "../mappers";
 import { officialOnly } from "../visibility";
 import { dayRange } from "./regulation-repository";
 import { publicRead } from "../public-read";
+import { monitoringSummary } from "../monitoring/summary";
 
 type Counts = Pick<
   DashboardView,
@@ -28,8 +29,8 @@ export function dashboardAggregateQuery(now = new Date()) {
  WITH visible AS MATERIALIZED (
    SELECT r.*,
      (r.is_new AND r.first_detected_at >= ${day.gte}::timestamptz AND r.first_detected_at < ${day.lt}::timestamptz) AS new_today,
-     (r.is_updated AND EXISTS (SELECT 1 FROM regulation_versions v WHERE v.regulation_id=r.id AND v.previous_version_id IS NOT NULL AND v.detected_at >= ${day.gte}::timestamptz AND v.detected_at < ${day.lt}::timestamptz)) AS updated_today,
-     (r.first_detected_at >= ${monday}::timestamptz AND r.first_detected_at < ${day.lt}::timestamptz OR r.is_updated AND EXISTS (SELECT 1 FROM regulation_versions v WHERE v.regulation_id=r.id AND v.previous_version_id IS NOT NULL AND v.detected_at >= ${monday}::timestamptz AND v.detected_at < ${day.lt}::timestamptz)) AS in_week
+     (r.is_updated AND EXISTS (SELECT 1 FROM regulation_versions v WHERE v.regulation_id=r.id AND v.previous_version_id IS NOT NULL AND v.version_name NOT LIKE 'archive:%' AND v.detected_at >= ${day.gte}::timestamptz AND v.detected_at < ${day.lt}::timestamptz)) AS updated_today,
+     (r.first_detected_at >= ${monday}::timestamptz AND r.first_detected_at < ${day.lt}::timestamptz OR r.is_updated AND EXISTS (SELECT 1 FROM regulation_versions v WHERE v.regulation_id=r.id AND v.previous_version_id IS NOT NULL AND v.version_name NOT LIKE 'archive:%' AND v.detected_at >= ${monday}::timestamptz AND v.detected_at < ${day.lt}::timestamptz)) AS in_week
    FROM regulations r WHERE (${!officialOnly()} OR r.is_mock=false)
  )
  SELECT jsonb_build_object(
@@ -74,17 +75,24 @@ async function buildDashboard(client: Db): Promise<DashboardView> {
   const recentOrder = Prisma.sql`r.publication_date DESC NULLS LAST, r.id ASC`;
   const priorityOrder = Prisma.sql`r.importance_level ASC, r.publication_date DESC NULLS LAST, r.id ASC`;
   const changesOrder = Prisma.sql`r.updated_at DESC, r.id ASC`;
-  const todayFilter = Prisma.sql`((r.is_new AND r.first_detected_at >= ${day.gte} AND r.first_detected_at < ${day.lt}) OR (r.is_updated AND EXISTS (SELECT 1 FROM regulation_versions v WHERE v.regulation_id=r.id AND v.previous_version_id IS NOT NULL AND v.detected_at >= ${day.gte} AND v.detected_at < ${day.lt})))`;
+  const todayFilter = Prisma.sql`((r.is_new AND r.first_detected_at >= ${day.gte} AND r.first_detected_at < ${day.lt}) OR (r.is_updated AND EXISTS (SELECT 1 FROM regulation_versions v WHERE v.regulation_id=r.id AND v.previous_version_id IS NOT NULL AND v.version_name NOT LIKE 'archive:%' AND v.detected_at >= ${day.gte} AND v.detected_at < ${day.lt})))`;
   type Snapshot = Awaited<ReturnType<typeof dashboardAggregates>> & {
     recent: Record<string, unknown>[];
     priority: Record<string, unknown>[];
     changes: Record<string, unknown>[];
     job: { id: string; started_at: string; status: string } | null;
+    focus: {
+      id: string;
+      regulator: string;
+      title_original: string;
+      source_metadata: unknown;
+    }[];
     health: {
       code: string;
       enabled: boolean;
       last_status: string;
       last_sync_at: string | null;
+      sync_frequency: number;
     }[];
   };
   // One snapshot/round trip, not concurrent work on the single-connection pool.
@@ -93,9 +101,10 @@ async function buildDashboard(client: Db): Promise<DashboardView> {
     SELECT aggregate.*,
       ${cards(Prisma.sql`TRUE`, recentOrder, 4)} AS recent,
       ${cards(Prisma.sql`r.importance_level IN ('CRITICAL','HIGH') AND ${todayFilter}`, priorityOrder, 4)} AS priority,
-      ${cards(Prisma.sql`(r.is_new OR r.is_updated OR EXISTS (SELECT 1 FROM regulation_versions v WHERE v.regulation_id=r.id AND v.previous_version_id IS NOT NULL))`, changesOrder, 3)} AS changes,
+      ${cards(Prisma.sql`(r.is_new OR r.is_updated OR EXISTS (SELECT 1 FROM regulation_versions v WHERE v.regulation_id=r.id AND v.previous_version_id IS NOT NULL AND v.version_name NOT LIKE 'archive:%'))`, changesOrder, 3)} AS changes,
       (SELECT to_jsonb(j) FROM (SELECT id, started_at, status FROM sync_jobs ORDER BY started_at DESC, id DESC LIMIT 1) j) AS job,
-      (SELECT COALESCE(jsonb_agg(s), '[]'::jsonb) FROM (SELECT code, enabled, last_status, last_sync_at FROM sources) s) AS health
+      (SELECT COALESCE(jsonb_agg(s), '[]'::jsonb) FROM (SELECT code, enabled, last_status, last_sync_at, sync_frequency FROM sources) s) AS health,
+      (SELECT COALESCE(jsonb_agg(f), '[]'::jsonb) FROM (SELECT id, regulator, title_original, jsonb_build_object('bioreg_monitor', source_metadata->'bioreg_monitor') AS source_metadata FROM regulations WHERE is_mock=false AND regulator IN ('EMA','FDA')) f) AS focus
     FROM aggregate`);
   const { recent, priority, changes, job, health } = aggregate;
   const lastSync =
@@ -108,6 +117,7 @@ async function buildDashboard(client: Db): Promise<DashboardView> {
       .at(-1) || null;
   return {
     ...aggregate.stats,
+    monitoring: monitoringSummary(health, aggregate.focus, now),
     lastGlobalSync: job ? new Date(job.started_at).toISOString() : null,
     latestSyncResult: job?.status || "NOT_RUN",
     globalJobId: job?.id || null,

@@ -3,12 +3,15 @@ on:
   schedule:
     # Every Monday at 09:17 Asia/Shanghai (01:17 UTC).
     - cron: '17 1 * * 1'
+    # Same workflow: focused CMC queue wakes every 6h; per-document due times govern checks.
+    - cron: '17 7,13,19 * * *'
+    - cron: '17 1 * * 0,2-6'
   workflow_dispatch:
     inputs:
       source:
         description: Source
         type: choice
-        options: [all, fda, ema, nmpa, cde, ich, pmda, usp, edqm, 'ema,edqm,cde', 'usp,edqm']
+        options: [all, fda, ema, nmpa, cde, ich, pmda, usp, edqm, 'ema,edqm,cde', 'usp,edqm', 'ema,fda']
         default: all
       mode:
         description: Initial is manual only
@@ -23,6 +26,14 @@ on:
         description: Maximum documents per source (manual historical backfill, 1-100)
         type: string
         default: '8'
+      focus_only:
+        description: Check only EMA/FDA CMC documents (choose ema,fda)
+        type: boolean
+        default: false
+      force_focus:
+        description: Recheck selected focus documents even if not due (repeat acceptance)
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -35,11 +46,13 @@ jobs:
     timeout-minutes: 120
     env:
       DIRECT_URL: ${{ secrets.DIRECT_URL }}
-      SYNC_SOURCE: ${{ inputs.source || 'all' }}
+      SYNC_SOURCE: ${{ inputs.source || (github.event.schedule != '17 1 * * 1' && 'ema,fda' || 'all') }}
       SYNC_MODE: ${{ inputs.mode || 'incremental' }}
       SYNC_DRY_RUN: ${{ inputs.dry_run || 'false' }}
       EVENT_NAME: ${{ github.event_name }}
-      SYNC_LIMIT: ${{ inputs.limit || '8' }}
+      SYNC_LIMIT: ${{ inputs.limit || '40' }}
+      FOCUS_ONLY: ${{ inputs.focus_only || (github.event_name == 'schedule' && github.event.schedule != '17 1 * * 1') }}
+      FORCE_FOCUS: ${{ inputs.force_focus || 'false' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -47,9 +60,16 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'pypdf[crypto]==6.3.0'
       - name: Prepare database and source configurations
         if: env.SYNC_DRY_RUN != 'true'
         run: npm run sync:prepare
+      - name: Append evidence-policy assessments without changing original history
+        if: env.SYNC_DRY_RUN != 'true'
+        run: npx tsx scripts/reassess-changes.ts
       - name: Run sequential scheduler
         shell: bash
         run: |
@@ -57,9 +77,12 @@ jobs:
             echo 'Invalid sync limit (expected 1-100)'
             exit 1
           fi
-          args=("$SYNC_SOURCE" --mode "$SYNC_MODE" --limit "$SYNC_LIMIT")
+          args=("$SYNC_SOURCE" --mode "$SYNC_MODE" --limit "$SYNC_LIMIT" --capture-documents)
+          if [ "$FOCUS_ONLY" = true ]; then args+=(--focus-only); fi
+          if [ "$FORCE_FOCUS" = true ]; then args+=(--force-focus); fi
           if [ "$EVENT_NAME" = schedule ]; then
-            args+=(--due --trigger scheduled)
+            # Weekly all-source run is explicit: near-168h completion drift must not skip a week.
+            args+=(--trigger scheduled)
           else
             args+=(--trigger manual)
           fi
@@ -78,7 +101,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: regulatory-sync-summary-${{ github.run_id }}
-          path: .data/sync-summary.json
+          path: |
+            .data/sync-summary.json
+            .data/change-reassessment.json
           retention-days: 30
           if-no-files-found: ignore
       - uses: actions/setup-python@v5

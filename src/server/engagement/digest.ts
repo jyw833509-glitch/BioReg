@@ -1,4 +1,5 @@
 import { eligibleRegulation } from "./matcher";
+import { assessmentInclude, effectiveEvent } from "../changes/assessment";
 import { z } from "zod";
 import type { Db } from "../db";
 import type { Prisma } from "../../generated/prisma/client";
@@ -52,10 +53,12 @@ export async function digestSummary(
         detected_at: range,
         regulation: { is_mock: false },
       },
-      include: { regulation: true },
+      include: { regulation: true, ...assessmentInclude },
       orderBy: { detected_at: "desc" },
     })
-  ).filter((e) => eligibleRegulation(e.regulation));
+  )
+    .filter((e) => eligibleRegulation(e.regulation))
+    .map(effectiveEvent);
   const events = allEvents.filter(
     (e) => !e.change_types.includes("NEW_DOCUMENT"),
   );
@@ -102,9 +105,7 @@ export async function digestSummary(
     new_count: regulations.length,
     updated_count: new Set(events.map((e) => e.regulation_id)).size,
     severity_counts: {
-      HIGH: allEvents.filter(
-        (e) => e.severity === "HIGH" || e.severity === "CRITICAL",
-      ).length,
+      HIGH: allEvents.filter((e) => e.severity === "HIGH").length,
       MEDIUM: allEvents.filter((e) => e.severity === "MEDIUM").length,
       LOW: allEvents.filter((e) => e.severity === "LOW").length,
     },
@@ -171,11 +172,72 @@ export async function todaySummary(db: Db) {
 }
 export function digestRepository(db: Db) {
   return {
-    list: () =>
-      db.dailyDigest.findMany({ orderBy: { window_end: "desc" }, take: 90 }),
-    get: (date: string) =>
-      db.dailyDigest.findUnique({ where: { digest_date: date } }),
+    list: async () =>
+      projectDigests(
+        db,
+        await db.dailyDigest.findMany({
+          orderBy: { window_end: "desc" },
+          take: 90,
+        }),
+      ),
+    get: async (date: string) => {
+      const row = await db.dailyDigest.findUnique({
+        where: { digest_date: date },
+      });
+      return row ? (await projectDigests(db, [row]))[0] : null;
+    },
   };
+}
+
+/** Read-time correction; stored digest evidence is never rewritten by a policy upgrade. */
+export async function projectDigests<
+  T extends { summary: unknown; window_start: Date; window_end: Date },
+>(db: Db, digests: T[]) {
+  if (!digests.length) return [];
+  const start = new Date(Math.min(...digests.map((d) => +d.window_start))),
+    end = new Date(Math.max(...digests.map((d) => +d.window_end)));
+  const events = (
+    await db.changeEvent.findMany({
+      where: {
+        regulation: { is_mock: false },
+        detected_at: { gte: start, lt: end },
+      },
+      include: assessmentInclude,
+    })
+  ).map(effectiveEvent);
+  return digests.map((d) => {
+    const saved = (d.summary || {}) as Record<string, unknown>,
+      range = events.filter(
+        (e) => e.detected_at >= d.window_start && e.detected_at < d.window_end,
+      );
+    const updated = Array.isArray(saved.updated_regulations)
+      ? saved.updated_regulations.map((r: Record<string, unknown>) => {
+          const e = range.find((e) => e.id === r.event_id);
+          return {
+            ...r,
+            severity: e?.severity || "LOW",
+            change_types: e?.change_types || ["CAPTURE_DIFFERENCE"],
+            summary: e?.change_summary || "历史采集差异，待复核。",
+          };
+        })
+      : [];
+    return {
+      ...d,
+      summary: {
+        ...saved,
+        updated_regulations: updated,
+        severity_counts: Object.fromEntries(
+          ["HIGH", "MEDIUM", "LOW"].map((s) => [
+            s,
+            range.filter((e) => e.severity === s).length,
+          ]),
+        ),
+        high_priority: updated.filter((r) => r.severity === "HIGH"),
+        assessment_note:
+          "按当前证据规则展示；原始汇总及事件记录保留于后台，资料补齐不等于法规修订。",
+      },
+    };
+  });
 }
 
 // Separate keys preserve historical daily summaries; retries update one weekly record.

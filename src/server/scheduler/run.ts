@@ -104,6 +104,7 @@ export async function runScheduler(
       if (
         !source?.enabled ||
         (options.dueOnly &&
+          !options.focusOnly &&
           source.last_status !== "DISABLED" &&
           isDue(source, start) === false)
       ) {
@@ -143,13 +144,24 @@ export async function runScheduler(
           records_updated: result.records_updated,
           records_failed: result.records_failed,
           records_skipped: result.records_skipped,
+          focus_total: result.focus_total,
+          focus_selected: result.focus_selected,
+          focus_checked: result.focus_checked,
+          focus_incomplete: result.focus_incomplete,
           status: result.status,
-          health: healthFor(result.status, result.errors),
+          health:
+            options.focusOnly &&
+            result.status === "SUCCESS" &&
+            source.last_status === "DEGRADED"
+              ? source.last_status
+              : healthFor(result.status, result.errors),
           error_kind: classifyFailure(result.errors),
           error: result.errors.join("\n").slice(0, 8000),
           coverage: result.warnings
             .filter((warning) =>
-              /^(Coverage:|Directory traversal)/.test(warning),
+              /^(Coverage:|Directory traversal|Focus:)|official archive editions=/.test(
+                warning,
+              ),
             )
             .join("\n"),
           finished_at: new Date().toISOString(),

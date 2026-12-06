@@ -2,6 +2,16 @@ import { z } from "zod";
 import type { Db } from "../db";
 import type { Prisma } from "../../generated/prisma/client";
 import { changeRepository } from "../repositories/change-repository";
+import {
+  assessmentInclude,
+  assessedSeverityWhere,
+  effectiveEvent,
+} from "../changes/assessment";
+import {
+  effectiveNotification,
+  notificationSeverityWhere,
+} from "../engagement/notifications";
+import { projectDigests } from "../engagement/digest";
 export const reportTypes = [
   "regulations",
   "changes",
@@ -28,7 +38,9 @@ export const reportQuery = z
     format: z.enum(["json", "csv", "pdf"]).default("json"),
     start: date.optional(),
     end: date.optional(),
-    agency: z.enum(["FDA", "EMA", "NMPA", "CDE", "ICH", "PMDA", "USP", "EDQM"]).optional(),
+    agency: z
+      .enum(["FDA", "EMA", "NMPA", "CDE", "ICH", "PMDA", "USP", "EDQM"])
+      .optional(),
     category: z.string().min(1).max(100).optional(),
     product: z.string().min(1).max(100).optional(),
     watchlist: z.string().min(1).max(160).optional(),
@@ -278,21 +290,8 @@ export async function buildReport(db: Db, q: ReportQuery): Promise<Report> {
       take,
     });
     limited = ds.length > q.limit;
-    for (const d of ds.slice(0, q.limit)) {
-      const grouped = await db.changeEvent.groupBy({
-        by: ["severity"],
-        where: {
-          regulation: { is_mock: false },
-          detected_at: { gte: d.window_start, lt: d.window_end },
-        },
-        _count: { _all: true },
-      });
-      const severity_counts = Object.fromEntries(
-        ["CRITICAL", "HIGH", "MEDIUM", "LOW"].map((s) => [
-          s,
-          grouped.find((g) => g.severity === s)?._count._all || 0,
-        ]),
-      );
+    for (const d of await projectDigests(db, ds.slice(0, q.limit))) {
+      const severity_counts = d.summary.severity_counts;
       rows.push(
         row(
           d.id,
@@ -304,7 +303,7 @@ export async function buildReport(db: Db, q: ReportQuery): Promise<Report> {
             summary: d.summary,
             severity_counts_current_saved_events: severity_counts,
             severity_note:
-              "Saved HIGH may include CRITICAL; inspect linked ChangeEvents for exact severity.",
+              "按当前证据规则复核；原始汇总保留，资料补齐不代表官方修订。",
           },
           undefined,
           d.generated_at,
@@ -318,10 +317,11 @@ export async function buildReport(db: Db, q: ReportQuery): Promise<Report> {
       where: {
         regulation: where,
         id: q.change,
-        severity: q.severity,
+        ...(q.severity ? assessedSeverityWhere(q.severity) : {}),
         detected_at: dated,
       },
       include: {
+        ...assessmentInclude,
         regulation: {
           select: {
             id: true,
@@ -335,7 +335,7 @@ export async function buildReport(db: Db, q: ReportQuery): Promise<Report> {
       take,
     });
     limited = es.length > q.limit;
-    for (const e of es.slice(0, q.limit))
+    for (const e of es.slice(0, q.limit).map(effectiveEvent))
       rows.push(
         row(
           e.id,
@@ -347,6 +347,9 @@ export async function buildReport(db: Db, q: ReportQuery): Promise<Report> {
               "changed_fields",
               "sections",
               "change_summary",
+              "assessment_reason",
+              "assessment_policy",
+              "original_detection",
             ]),
             official_title: e.regulation.title_original,
           },
@@ -365,7 +368,7 @@ export async function buildReport(db: Db, q: ReportQuery): Promise<Report> {
         ...(q.severity
           ? {
               OR: [
-                { change_event: { severity: q.severity } },
+                { change_event: assessedSeverityWhere(q.severity) },
                 {
                   change_event_id: null,
                   regulation: { ...where, importance_level: q.severity },
@@ -385,13 +388,18 @@ export async function buildReport(db: Db, q: ReportQuery): Promise<Report> {
             importance_level: true,
           },
         },
-        change_event: true,
+        change_event: { include: assessmentInclude },
       },
       orderBy: [{ detected_at: "desc" }, { id: "asc" }],
       take,
     });
     limited = matches.length > q.limit;
-    for (const m of matches.slice(0, q.limit))
+    for (const m of matches
+      .slice(0, q.limit)
+      .map((m) => ({
+        ...m,
+        change_event: m.change_event ? effectiveEvent(m.change_event) : null,
+      })))
       rows.push(
         row(
           m.id,
@@ -413,7 +421,7 @@ export async function buildReport(db: Db, q: ReportQuery): Promise<Report> {
       where: {
         watchlist_id: q.watchlist,
         OR: [{ regulation_id: null }, { regulation: { is_mock: false } }],
-        severity: q.severity,
+        ...(q.severity ? { AND: [notificationSeverityWhere(q.severity)] } : {}),
         created_at: dated,
         ...(q.agency ? { regulator: q.agency } : {}),
         ...(q.regulation || q.category || q.product
@@ -421,6 +429,7 @@ export async function buildReport(db: Db, q: ReportQuery): Promise<Report> {
           : {}),
       },
       include: {
+        change_event: { include: assessmentInclude },
         regulation: {
           select: { id: true, regulator: true, official_url: true },
         },
@@ -429,7 +438,7 @@ export async function buildReport(db: Db, q: ReportQuery): Promise<Report> {
       take,
     });
     limited = ns.length > q.limit;
-    for (const n of ns.slice(0, q.limit))
+    for (const n of ns.slice(0, q.limit).map(effectiveNotification))
       rows.push(
         row(
           n.id,
@@ -490,7 +499,11 @@ export async function buildReport(db: Db, q: ReportQuery): Promise<Report> {
       },
       include: {
         versions: { orderBy: { detected_at: "desc" }, take: 20 },
-        change_events: { orderBy: { detected_at: "desc" }, take: 20 },
+        change_events: {
+          orderBy: { detected_at: "desc" },
+          take: 20,
+          include: assessmentInclude,
+        },
         _count: { select: { versions: true, change_events: true } },
       },
       orderBy: [{ publication_date: "desc" }, { id: "asc" }],
@@ -525,7 +538,7 @@ export async function buildReport(db: Db, q: ReportQuery): Promise<Report> {
               "version",
             ]),
             "Historical Versions": r.versions,
-            "BioReg Detected Change": r.change_events,
+            "BioReg Detected Change": r.change_events.map(effectiveEvent),
           },
           r,
           r.publication_date || undefined,

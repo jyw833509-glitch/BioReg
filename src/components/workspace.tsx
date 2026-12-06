@@ -3,6 +3,7 @@ import { ChangeEvents, type ChangeView } from "./change-events";
 import { SearchScope, type SearchCoverage } from "./search-scope";
 import { DocumentFacts } from "./document-facts";
 import { VersionSnapshot } from "./version-snapshot";
+import { OfficialComparisonPanel, type OfficialComparison } from "./official-comparison";
 import { sourceCoverageStatus, syncStatusLabel } from "@/lib/sync-status";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
@@ -318,6 +319,7 @@ export function FilterBar({
 export function Workspace({
   searchCoverage = [],
   changeEvents = [],
+  officialPairs = [],
   page,
   record,
   initialQuery,
@@ -334,6 +336,7 @@ export function Workspace({
 }: {
   searchCoverage?: SearchCoverage[];
   changeEvents?: ChangeView[];
+  officialPairs?: OfficialComparison[];
   page: string;
   record?: Regulation;
   initialQuery: string;
@@ -496,7 +499,7 @@ export function Workspace({
                 )}
                 {page === "dashboard" && dashboard && (
                   <span className="live-label">
-                    <span className="dot" /> LIVE
+                    {dashboard.monitoring?.label || "同步状态待核实"}
                   </span>
                 )}
               </h1>
@@ -520,9 +523,9 @@ export function Workspace({
           {page === "dashboard" && dashboard && (
             <>
               <section className="panel sync-overview">
-                <h2>Source Health Summary</h2>
+                <h2>来源状态与核查范围</h2>
                 <p>
-                  Last Global Sync: {dashboard.lastGlobalSync || "尚未运行"}
+                  最近任务启动： {dashboard.lastGlobalSync || "尚未运行"}
                 </p>
                 <p>
                   最近任务执行结果：{" "}
@@ -560,6 +563,41 @@ export function Workspace({
                 <p className="muted">
                   DEGRADED 表示当前运行受限，历史法规继续保留。
                 </p>
+                {dashboard.monitoring && (
+                  <div className="notice">
+                    <p>
+                      重点监测 EMA／FDA 抗体、生物类似药及相关 CMC 文件：
+                      {dashboard.monitoring.focusTotal} 条；24 小时内正文核查{" "}
+                      {dashboard.monitoring.checked} 条，超过 72
+                      小时或尚无成功正文核查 {dashboard.monitoring.overdue}{" "}
+                      条，最近核查未完成 {dashboard.monitoring.incomplete} 条。
+                    </p>
+                    <p>
+                      重点文件每 6 小时调度，成功后 24 小时到期复查，失败后 6
+                      小时重试；其余来源每周轮转。仅覆盖已收录及已发现目录，不代表机构全量覆盖。
+                    </p>
+                    {!!dashboard.monitoring.staleSources.length && (
+                      <p>
+                        来源调度已超期：
+                        {dashboard.monitoring.staleSources.join("、")}。
+                      </p>
+                    )}
+                    <details>
+                      <summary>查看重点文件最近成功时间及受限原因</summary>
+                      {dashboard.monitoring.items.map((r) => (
+                        <p key={r.id}>
+                          <Link href={`/regulations/${r.id}`}>
+                            {r.agency} · {r.title}
+                          </Link>
+                          <br />
+                          最近正文核查成功：{r.lastSuccess || "尚无"}
+                          {r.overdue ? " · 超期／尚未建立基线" : ""}
+                          {r.reason ? ` · ${r.reason}` : ""}
+                        </p>
+                      ))}
+                    </details>
+                  </div>
+                )}
               </section>
               <div className="kpi-grid">
                 {[
@@ -571,11 +609,11 @@ export function Workspace({
                     "当日首次发现",
                   ],
                   [
-                    "今日更新",
+                    "今日资料更新",
                     dashboard.todayUpdated,
                     Activity,
                     "updated",
-                    "版本变化追踪",
+                    "含资料补齐，修订另行核实",
                   ],
                   [
                     "高优先级",
@@ -940,8 +978,8 @@ export function Workspace({
                 {record.versions.length > 0 && <section id="version-history" className="detail-history">
                   <h2>变更历史</h2>
                   <p className="muted">系统记录版本与变化检测，不代表官方文件版次。</p>
-                  {record.versions.length >= 2 && <Link className="button" href={"/ai-tools#" + new URLSearchParams({kind:"comparison",id:record.id,template:"compare"})}>AI 对比 · 选择两个版本</Link>}
-                  {[...record.versions].sort((a,b)=>Number(b.version_name)-Number(a.version_name)).map((v,index)=><details className="detail-version" key={v.id} open={index===0}>
+                  <OfficialComparisonPanel pairs={officialPairs} regulationId={record.id} />
+                  {[...record.versions].filter(v => !v.version_name.startsWith("archive:")).sort((a,b)=>Number(b.version_name)-Number(a.version_name)).map((v,index)=><details className="detail-version" key={v.id} open={index===0}>
                     <summary>系统记录版本 v{v.version_name}{index===0 ? " · 最近记录" : ""}</summary>
                     <p>检测时间：{v.detected_at}</p>
                     {changeEvents.some(e=>e.current_version.version_name===v.version_name) && <ChangeEvents compact events={changeEvents.filter(e=>e.current_version.version_name===v.version_name)} />}

@@ -1,6 +1,8 @@
 import type { Db } from "../db";
 import { changeRepository } from "../repositories/change-repository";
 import type { PromptRequest, ContextBlock } from "./generator";
+import { assessmentInclude, effectiveEvent } from "../changes/assessment";
+import { projectDigests } from "../engagement/digest";
 function missing(): never {
   throw Object.assign(new Error("NOT_FOUND"), { code: "P2025" });
 }
@@ -19,16 +21,18 @@ export async function buildContext(
       {
         label:
           "BioReg System Summary · Digest / Watchlist Match (not official statements)",
-        data: d.summary,
+        data: (await projectDigests(db, [d]))[0].summary,
       },
     ];
   }
-  const change =
+  const rawChange =
     q.kind === "change"
       ? await db.changeEvent.findFirst({
           where: { id: q.id, regulation: { is_mock: false } },
+          include: assessmentInclude,
         })
       : null;
+  const change = rawChange ? effectiveEvent(rawChange) : null;
   if (q.kind === "change" && !change) return missing();
   const id = change?.regulation_id || q.id;
   const r = await db.regulation.findFirst({
@@ -97,6 +101,8 @@ export async function buildContext(
         changed_fields: change.changed_fields,
         sections: change.sections,
         change_summary: change.change_summary,
+        assessment_reason: change.assessment_reason,
+        assessment_policy: change.assessment_policy,
       },
     });
   if (q.kind === "comparison" || change) {

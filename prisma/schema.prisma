@@ -250,6 +250,7 @@ model Watchlist {
 }
 
 model ChangeEvent {
+  assessments ChangeAssessment[]
   watchlist_matches WatchlistMatch[]
   notifications NotificationEvent[]
   id String @id @default(cuid())
@@ -268,6 +269,19 @@ model ChangeEvent {
   @@index([regulation_id,detected_at(sort:Desc)])
   @@index([detected_at(sort:Desc)])
   @@map("change_events")
+}
+
+// Append-only interpretation of an immutable event. Corrections never rewrite evidence.
+model ChangeAssessment {
+  event_id String
+  event ChangeEvent @relation(fields:[event_id], references:[id], onDelete:Restrict)
+  policy_version String
+  category String
+  assessment Json
+  assessed_at DateTime @default(now()) @db.Timestamptz(3)
+  @@id([event_id, policy_version])
+  @@index([category])
+  @@map("change_assessments")
 }
 
 model WatchlistMatch {

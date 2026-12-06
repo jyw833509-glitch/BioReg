@@ -13,6 +13,9 @@ async function main() {
     strict: true,
     options: {
       "dry-run": { type: "boolean" },
+      "focus-only": { type: "boolean" },
+      "capture-documents": { type: "boolean" },
+      "force-focus": { type: "boolean" },
       due: { type: "boolean" },
       trigger: { type: "string", default: "cli" },
       mode: { type: "string", default: "incremental" },
@@ -22,11 +25,24 @@ async function main() {
     },
   });
   const requested = positionals[0]?.toUpperCase();
-  const codes = requested === "ALL" ? Object.keys(adapters) : [...new Set((requested || "").split(","))];
+  const codes =
+    requested === "ALL"
+      ? Object.keys(adapters)
+      : [...new Set((requested || "").split(","))];
   if (positionals.length !== 1 || codes.some((c) => !c || !adapters[c]))
-    throw new Error("Use sync <all|fda|ema|nmpa|cde|ich|pmda|usp|edqm> or a comma-separated subset");
+    throw new Error(
+      "Use sync <all|fda|ema|nmpa|cde|ich|pmda|usp|edqm> or a comma-separated subset",
+    );
   if (!["initial", "incremental"].includes(values.mode))
     throw new Error("Invalid mode");
+  if (
+    values["focus-only"] &&
+    (!values["capture-documents"] ||
+      codes.some((c) => !["EMA", "FDA"].includes(c)))
+  )
+    throw new Error(
+      "focus-only requires capture-documents and only EMA/FDA sources",
+    );
   if (!["cli", "scheduled", "manual"].includes(values.trigger))
     throw new Error("Invalid trigger");
   const limit = Number(values.limit),
@@ -52,6 +68,9 @@ async function main() {
         maxPages,
         startDate,
         dryRun: values["dry-run"],
+        focusOnly: values["focus-only"],
+        captureDocuments: values["capture-documents"],
+        forceFocus: values["force-focus"],
         dueOnly: values.due,
         trigger: values.trigger as "cli" | "scheduled" | "manual",
       },

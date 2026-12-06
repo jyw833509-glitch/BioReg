@@ -71,6 +71,7 @@ export function whereQuery(
           versions: {
             some: {
               previous_version_id: { not: null },
+              NOT: { version_name: { startsWith: "archive:" } },
               detected_at: dayRange(now),
             },
           },
@@ -82,7 +83,14 @@ export function whereQuery(
       OR: [
         { is_new: true },
         { is_updated: true },
-        { versions: { some: { previous_version_id: { not: null } } } },
+        {
+          versions: {
+            some: {
+              previous_version_id: { not: null },
+              NOT: { version_name: { startsWith: "archive:" } },
+            },
+          },
+        },
       ],
     });
   return visibleWhere({ AND: and });
@@ -137,6 +145,7 @@ export function regulationRepository(client: Db) {
             include: {
               versions: {
                 take: 2,
+                where: { NOT: { version_name: { startsWith: "archive:" } } },
                 omit: { content_snapshot: lightweight },
                 orderBy: [{ detected_at: "desc" }, { id: "asc" }],
               },

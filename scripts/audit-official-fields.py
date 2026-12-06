@@ -59,10 +59,10 @@ class VisibleText(HTMLParser):
         if not self.hidden:
             self.parts.append(text)
 
-def collect(url):
-    key = hashlib.sha256(url.encode()).hexdigest()
+def collect(url, full_text=False, force=False):
+    key = hashlib.sha256((url + ('#full-text-v1' if full_text else '')).encode()).hexdigest()
     target = CACHE / (key + '.json')
-    if target.exists():
+    if target.exists() and not force:
         cached = json.loads(target.read_text(encoding='utf-8'))
         age = (datetime.now(timezone.utc) - datetime.fromisoformat(cached['checked_at'])).total_seconds()
         ttl = 7 * 86400 if cached.get('outcome') == 'captured_for_review' else 6 * 3600
@@ -95,10 +95,17 @@ def collect(url):
                         raise ValueError('encrypted_pdf_not_accessed')
                     page_count = len(pdf.pages)
                     # Bounded metadata inspection, explicitly not a full-text capture.
-                    indexes = sorted(set(range(min(15, page_count))) | set(range(max(0, page_count-2), page_count)))
+                    if full_text and page_count > 150:
+                        raise ValueError('full_text_exceeds_150_pages_not_truncated')
+                    indexes = list(range(page_count)) if full_text else sorted(set(range(min(15, page_count))) | set(range(max(0, page_count-2), page_count)))
                     pages = [{'page': i+1, 'text': pdf.pages[i].extract_text() or ''} for i in indexes]
                     text = '\n'.join(p['text'] for p in pages)
                     result.update(kind='pdf', total_pages=page_count, inspected_pages=pages)
+                    if full_text:
+                        result['complete'] = all(len(p['text'].strip()) >= 20 for p in pages)
+                        result['unextractable_pages'] = [p['page'] for p in pages if len(p['text'].strip()) < 20]
+                        result['extractor'] = 'pypdf-6.3.0-all-pages-v1'
+                        (CACHE / (key + '.pdf')).write_bytes(data)
                 elif content_type in ('text/html', 'application/xhtml+xml'):
                     html = data.decode(response.headers.get_content_charset() or 'utf-8', errors='replace')
                     if re.search(r'<title[^>]*>\s*(Access denied|Just a moment|Request rejected)', html, re.I):

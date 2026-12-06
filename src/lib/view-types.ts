@@ -58,6 +58,9 @@ export interface WatchlistView {
   enabled: boolean;
 }
 export interface DashboardView {
+  monitoring?: ReturnType<
+    typeof import("../server/monitoring/summary").monitoringSummary
+  >;
   lastGlobalSync: string | null;
   latestSyncResult: string;
   globalJobId: string | null;

@@ -1,6 +1,7 @@
 import type { Db } from "../db";
 import { visibleWhere } from "../visibility";
 import { detectChange } from "../changes/detect";
+import { assessmentInclude, effectiveEvent } from "../changes/assessment";
 export function changeRepository(client: Db) {
   return {
     async list(regulationId?: string, take = 50) {
@@ -9,12 +10,13 @@ export function changeRepository(client: Db) {
         orderBy: [{ detected_at: "desc" }, { id: "desc" }],
         take: Math.min(100, take),
         include: {
+          ...assessmentInclude,
           regulation: { select: { title_original: true, regulator: true } },
           current_version: { select: { version_name: true } },
         },
       });
       return events.map((e) => ({
-        ...e,
+        ...effectiveEvent(e),
         detected_at: e.detected_at.toISOString(),
       }));
     },

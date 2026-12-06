@@ -196,7 +196,7 @@ async function main() {
     const event = changes.find(
       (e: { previous_version_id: string | null }) => e.previous_version_id,
     );
-    assert.ok(event.change_types.includes("DRAFT_TO_FINAL"));
+    assert.ok(event.change_types.includes("CAPTURE_DIFFERENCE"));
     const history = await (
       await fetch(
         origin + "/api/regulations/" + event.regulation_id + "/versions",
@@ -226,10 +226,10 @@ async function main() {
           event.current_version_id,
       )
     ).json();
-    assert.ok(comparison.data.change_types.includes("CONTENT_CHANGED"));
+    assert.ok(comparison.data.change_types.includes("CAPTURE_DIFFERENCE"));
     assert.match(
       await (await fetch(origin + "/updates")).text(),
-      /DRAFT_TO_FINAL/,
+      /采集差异待核实/,
     );
     assert.match(
       await (

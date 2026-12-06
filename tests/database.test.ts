@@ -1053,8 +1053,8 @@ test("Phase 6 atomic events, normalization, immutable snapshots and rejected cap
   assert.equal(await writeRecord(client, "source-ema", changed), "existing");
   const events = await changeRepository(client).list(row.id);
   assert.equal(events.length, 2);
-  assert.ok(events[0].change_types.includes("DRAFT_TO_FINAL"));
-  assert.equal(events[0].severity, "HIGH");
+  assert.ok(events[0].change_types.includes("CAPTURE_DIFFERENCE"));
+  assert.equal(events[0].severity, "LOW");
   assert.equal(
     (
       await client.regulationVersion.findUniqueOrThrow({
@@ -1068,7 +1068,7 @@ test("Phase 6 atomic events, normalization, immutable snapshots and rejected cap
     first.id,
     events[0].current_version_id,
   );
-  assert.ok(comparison?.change_types.includes("CONTENT_CHANGED"));
+  assert.ok(comparison?.change_types.includes("CAPTURE_DIFFERENCE"));
   await assert.rejects(
     writeRecord(client, "source-ema", {
       ...changed,
@@ -1229,7 +1229,7 @@ test("Phase 7 workspace watchlist lifecycle, notifications, digest and isolation
   assert.equal((await notices.stats()).unread, 0);
   assert.equal(
     (await notices.list({ watchlist_id: w.id, severity: "LOW" })).total,
-    0,
+    1,
   );
   await client.digestSettings.upsert({
     where: { id: "workspace" },
@@ -1375,6 +1375,7 @@ test("dashboard display data matches V1.0.0 while evidence stays on detail route
         }));
       assert.deepEqual(after.value, {
         ...before.value,
+        monitoring: after.value.monitoring,
         recent: compactCards(before.value.recent),
         priority: compactCards(before.value.priority),
         changes: compactCards(before.value.changes),

@@ -8,6 +8,7 @@ import { eventRecord } from "./snapshot";
 import { matchWatchlist, priority } from "./matcher";
 import { deliver } from "./notifications";
 import { generateWeeklyDigest } from "./digest";
+import { assessmentInclude, effectiveEvent } from "../changes/assessment";
 // Persisted source checkpoint + notification are committed atomically. Baseline is silent.
 export async function sourceHealthNotifications(db: Db) {
   for (const source of await db.source.findMany()) {
@@ -125,16 +126,18 @@ export async function matchSavedRecords(db: Db, watchlistId?: string) {
       }
       cursor = undefined;
       for (;;) {
-        const rows: (ChangeEvent & {
-          regulation: Regulation;
-          current_version: { content_snapshot: string };
-        })[] = await db.changeEvent.findMany({
+        const rows: Awaited<ReturnType<typeof db.changeEvent.findMany>> &
+          {
+            regulation: Regulation;
+            current_version: { content_snapshot: string };
+          }[] = await db.changeEvent.findMany({
           where: {
             detected_at: { gte: w.created_at },
             regulation: { is_mock: false },
             NOT: { change_types: { has: "NEW_DOCUMENT" } },
           },
           include: {
+            ...assessmentInclude,
             regulation: true,
             current_version: { select: { content_snapshot: true } },
           },
@@ -147,7 +150,7 @@ export async function matchSavedRecords(db: Db, watchlistId?: string) {
             db,
             w,
             eventRecord(e.regulation, e.current_version.content_snapshot),
-            e,
+            effectiveEvent(e),
           );
         if (rows.length < 100) break;
         cursor = rows.at(-1)!.id;
@@ -235,14 +238,14 @@ export async function watchlistMatches(db: Db, id: string) {
       regulation: { is_mock: false },
       NOT: { change_types: { has: "NEW_DOCUMENT" } },
     },
-    include: { regulation: true, current_version: true },
+    include: { regulation: true, current_version: true, ...assessmentInclude },
     orderBy: { detected_at: "desc" },
     take: 100,
   })) {
     const result = matchWatchlist(
       w,
       eventRecord(e.regulation, e.current_version.content_snapshot),
-      e,
+      effectiveEvent(e),
     );
     if (result.matched)
       updated.push({

@@ -90,6 +90,8 @@ export function AITools({
       if (p.get("kind")) setKind(p.get("kind")!);
       if (p.get("id")) setId(p.get("id")!);
       if (p.get("template")) setTemplate(p.get("template")!);
+      if (p.get("from")) setFrom(p.get("from")!);
+      if (p.get("to")) setTo(p.get("to")!);
       generation.current++;
       setResult(null);
     };
@@ -153,7 +155,9 @@ export function AITools({
           setVersions(
             d.data.map((v: { id: string; version_name: string }) => ({
               id: v.id,
-              label: "系统记录版本 v" + v.version_name,
+              label: v.version_name.startsWith("archive:")
+                ? "官方历史文件 · " + v.id
+                : "系统记录版本 v" + v.version_name,
             })),
           );
       })

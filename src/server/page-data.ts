@@ -4,6 +4,7 @@ import { publicRead } from "./public-read";
 import { changeRepository } from "./repositories/change-repository";
 import { sequential } from "./sequential";
 import { db } from "./db";
+import { officialComparisons } from "./changes/archive";
 import { regulationRepository } from "./repositories/regulation-repository";
 import {
   getDashboard,
@@ -78,6 +79,7 @@ async function buildPageData(page: string, query: Query, id?: string) {
           }))
         : [],
     dashboard,
+    officialComparisons: record ? officialComparisons(record.versions) : [],
     topicCounts: page === "topics" ? await getTopicCounts(client) : {},
     changeEvents:
       page === "updates" || id ? await changeRepository(client).list(id) : [],
@@ -105,7 +107,14 @@ async function buildPageData(page: string, query: Query, id?: string) {
       finished_at: l.finished_at?.toISOString() || null,
     })) as LogView[],
     watchlists: watchlists.map((w) => ({ ...w })) as WatchlistView[],
-    record,
+    record: record
+      ? {
+          ...record,
+          versions: record.versions.filter(
+            (v) => !v.version_name.startsWith("archive:"),
+          ),
+        }
+      : null,
     regulations: result.data,
     pagination: result.pagination,
   };

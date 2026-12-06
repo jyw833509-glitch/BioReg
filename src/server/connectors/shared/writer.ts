@@ -5,6 +5,7 @@ import type { Db } from "../../db";
 import type { OfficialRecord } from "./types";
 import { retainTitleProvenance } from "../../enrichment/title-quality";
 import { retainVerifiedFields } from "../../enrichment/retain-fields";
+import { assessmentData } from "../../changes/assessment";
 export function verifiedMetadataOnly(data: OfficialRecord) {
   if (!data.official_url || data.source_metadata?.metadata_verified !== true)
     return false;
@@ -20,7 +21,9 @@ export function verifiedMetadataOnly(data: OfficialRecord) {
           url.pathname,
         )) ||
       (data.regulator === "EMA" &&
-        ["official_guideline_metadata", "official_catalog_index"].includes(String(data.source_metadata.capture_scope)) &&
+        ["official_guideline_metadata", "official_catalog_index"].includes(
+          String(data.source_metadata.capture_scope),
+        ) &&
         ["www.ema.europa.eu", "ema.europa.eu"].includes(url.hostname) &&
         /^\/en\/scientific-guidelines\/[^/]+\/?$/.test(url.pathname))
     );
@@ -82,9 +85,50 @@ export async function writeRecord(
     const existing = matches[0];
     // A live catalog proves existence, not changes to a previously captured detail.
     // Never erase richer facts or manufacture a version from a restricted detail fetch.
-    if (existing && data.source_metadata?.capture_scope === "official_catalog_index")
+    if (
+      existing &&
+      data.source_metadata?.capture_scope === "official_catalog_index"
+    ) {
+      if (!dryRun && data.source_metadata.bioreg_monitor)
+        await tx.regulation.update({
+          where: { id: existing.id },
+          data: {
+            updated_at: existing.updated_at,
+            source_metadata: {
+              ...(existing.source_metadata as Prisma.InputJsonObject),
+              bioreg_monitor: data.source_metadata.bioreg_monitor,
+            },
+          },
+        });
       return "existing";
+    }
     if (existing) data = retainVerifiedFields(existing, data) as OfficialRecord;
+    if (existing) {
+      const metadata = existing.source_metadata as Record<string, unknown>;
+      // A failed PDF fetch or a metadata-only recheck must not erase archived text.
+      if (
+        metadata.bioreg_document_capture &&
+        !data.source_metadata?.bioreg_document_capture
+      ) {
+        data = {
+          ...data,
+          content_text: existing.content_text,
+          source_metadata: {
+            ...data.source_metadata,
+            bioreg_document_capture:
+              metadata.bioreg_document_capture as Prisma.InputJsonValue,
+            full_text_captured: metadata.full_text_captured === true,
+            file_content_hash:
+              metadata.file_content_hash as Prisma.InputJsonValue,
+          },
+        };
+      }
+      if (!data.source_metadata?.bioreg_monitor && metadata.bioreg_monitor)
+        data.source_metadata = {
+          ...data.source_metadata,
+          bioreg_monitor: metadata.bioreg_monitor as Prisma.InputJsonValue,
+        };
+    }
     // Translation is derived data; preserve it when an unchanged official title is re-synced.
     if (existing?.title_original === data.title_original && !data.title_zh)
       data = { ...data, title_zh: existing.title_zh };
@@ -98,8 +142,14 @@ export async function writeRecord(
         ) as Prisma.InputJsonObject,
       };
     const change = detectChange(existing || null, data);
-    const summaryProof = (existing?.source_metadata as Record<string, unknown> | null)?.bioreg_summary_translation;
-    if (summaryProof) data.source_metadata = { ...data.source_metadata, bioreg_summary_translation: summaryProof as Prisma.InputJsonValue };
+    const summaryProof = (
+      existing?.source_metadata as Record<string, unknown> | null
+    )?.bioreg_summary_translation;
+    if (summaryProof)
+      data.source_metadata = {
+        ...data.source_metadata,
+        bioreg_summary_translation: summaryProof as Prisma.InputJsonValue,
+      };
     const outcome = !existing
       ? "new"
       : change.change_types.length
@@ -125,7 +175,10 @@ export async function writeRecord(
     }
     let previous = existing
       ? await tx.regulationVersion.findFirst({
-          where: { regulation_id: existing.id },
+          where: {
+            regulation_id: existing.id,
+            NOT: { version_name: { startsWith: "archive:" } },
+          },
           orderBy: [{ detected_at: "desc" }, { created_at: "desc" }],
         })
       : null;
@@ -194,7 +247,7 @@ export async function writeRecord(
         change_detected: change.change_summary,
       },
     });
-    await tx.changeEvent.create({
+    const event = await tx.changeEvent.create({
       data: {
         regulation_id: row.id,
         previous_version_id: previous?.id || null,
@@ -206,6 +259,9 @@ export async function writeRecord(
         change_summary: change.change_summary,
         severity: change.severity,
       },
+    });
+    await tx.changeAssessment.create({
+      data: assessmentData(event.id, change),
     });
     return outcome;
   }
