@@ -60,12 +60,12 @@ export async function compactList(client: Db, q: Query, now = new Date()) {
     start.setUTCHours(0, 0, 0, 0);
     const end = new Date(start.getTime() + 86400000);
     and.push(
-      Prisma.sql`((r.is_new AND r.first_detected_at >= ${start} AND r.first_detected_at < ${end}) OR (r.is_updated AND EXISTS (SELECT 1 FROM regulation_versions v WHERE v.regulation_id=r.id AND v.previous_version_id IS NOT NULL AND v.detected_at >= ${start} AND v.detected_at < ${end})))`,
+      Prisma.sql`((r.is_new AND r.first_detected_at >= ${start} AND r.first_detected_at < ${end}) OR (r.is_updated AND EXISTS (SELECT 1 FROM regulation_versions v WHERE v.regulation_id=r.id AND v.version_name NOT LIKE 'archive:%' AND v.previous_version_id IS NOT NULL AND v.detected_at >= ${start} AND v.detected_at < ${end})))`,
     );
   }
   if (q.updates)
     and.push(
-      Prisma.sql`(r.is_new OR r.is_updated OR EXISTS (SELECT 1 FROM regulation_versions v WHERE v.regulation_id=r.id AND v.previous_version_id IS NOT NULL))`,
+      Prisma.sql`(r.is_new OR r.is_updated OR EXISTS (SELECT 1 FROM regulation_versions v WHERE v.regulation_id=r.id AND v.version_name NOT LIKE 'archive:%' AND v.previous_version_id IS NOT NULL))`,
     );
   const scores = searchTerms(q.q).map(
     (t) =>

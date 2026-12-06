@@ -261,7 +261,9 @@ export function Reports({ records }: { records: Regulation[] }) {
                     <option value="">请选择版本</option>
                     {versions.map((v) => (
                       <option key={v.id} value={v.id}>
-                        系统记录版本 v{v.version_name}
+                        {v.version_name.startsWith("archive:")
+                          ? "官方文件存档 · " + v.version_name.slice(8, 16)
+                          : "系统记录版本 v" + v.version_name}
                       </option>
                     ))}
                   </select>
