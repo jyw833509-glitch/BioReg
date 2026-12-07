@@ -20,11 +20,11 @@ limit 手动默认 8，允许 1–100；计划任务使用 40。start-date 只�
 
 ## 频率配置
 
-默认值集中在 `src/server/scheduler/config.ts`，首次写入数据库后以 Source.sync_frequency（小时）为准。调整数据库配置即可生效，不用改六套 cron。
+默认值集中在 `src/server/scheduler/config.ts`。Source.sync_frequency（小时）用于显式 `--due` 调用的来源到期判断，不代表 GitHub 实际执行间隔；每周全来源任务按工作流运行，重点文件按下述独立到期时间轮转。
 
-| FDA | EMA | NMPA | CDE | ICH | PMDA |
-| --- | --- | --- | --- | --- | --- |
-| 12h | 12h | 12h | 12h | 24h | 24h |
+| FDA | EMA | NMPA | CDE | ICH | PMDA | USP | EDQM |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 12h | 12h | 12h | 12h | 24h | 24h | 168h | 168h |
 
 既有 Regulatory Sync 工作流每周一 01:17 UTC 轮转全部来源，其他时间每 6 小时唤醒 EMA/FDA 重点队列。重点正文成功核查后 24 小时到期，失败后 6 小时可重试；超过 72 小时或尚无成功正文基线的文件在首页标出。队列按最近成功时间优先，受每次 limit 约束。重点任务不推进全来源轮转的检查时间或游标，不抹去先前来源异常。
 
@@ -69,7 +69,7 @@ CLI 退出码：0=SUCCESS/SKIPPED，2=PARTIAL_SUCCESS，1=FAILED/配置错误。
 
 GitHub concurrency 使用同一 group 且 cancel-in-progress=false。另有数据库全局 Scheduler 锁及逐源会话锁；旧兼容入口也受逐源锁保护。锁在 finally 释放，进程终止后由 PostgreSQL 释放。下一次任务会将遗留 RUNNING 任务和未完成日志标记为中断，然后重试。
 
-每次请求前后确认锁连接仍存在，写入前再次确认。HTTP 超时 20 秒，临时错误最多两次指数退避；202/403/412/429、verification、CAPTCHA、access denied 不高频重试。工作流最多 40 分钟，超时属于运行失败，下一轮会恢复锁/日志状态。
+每次请求前后确认锁连接仍存在，写入前再次确认。HTTP 超时 20 秒，临时错误最多两次指数退避；202/403/412/429、verification、CAPTCHA、access denied 不高频重试。现有工作流包含同步、翻译和字段核验，最长 120 分钟；超时属于运行失败，下一轮会恢复锁/日志状态。
 
 当前不自动删除数据库日志。建议今后归档后保留 SyncLog/SyncJob 90 天，长期保留按日汇总；不删除 Regulation/Version。Actions 摘要 artifact 保留 30 天。未来清理需独立审核及备份，不在 Phase 5 默认运行。
 
@@ -81,4 +81,4 @@ GitHub concurrency 使用同一 group 且 cancel-in-progress=false。另有数�
 
 `check:sources` 保留为严格健康诊断：可能因 DEGRADED/数据缺失返回 FAIL，但不再作为 Phase 4 新标准的阻断门槛。
 
-本阶段没有 AI、通知、全文 diff、多用户权限或 Agent。完成 Phase 5 后停止，不进入 Phase 6。
+本文件涵盖现有调度及本次证据核查扩展。官方 PDF 对比仅适用于实际取得两个完整可提取版本、并核实官方替代关系的文件；不等于已完成语义法规影响评估，也不保证所有来源或所有文件均已建立正文基线。
