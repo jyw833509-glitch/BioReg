@@ -214,7 +214,7 @@ export async function runScheduler(
           await db.source.update({
             where: { id: source.id },
             data: {
-              last_sync_at: start,
+              last_sync_at: options.focusOnly ? source.last_sync_at : start,
               last_failure_at: new Date(),
               last_status: health,
             },
