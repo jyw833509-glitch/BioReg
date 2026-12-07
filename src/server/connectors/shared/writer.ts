@@ -203,7 +203,10 @@ export async function writeRecord(
     const version = existing
       ? String(
           (await tx.regulationVersion.count({
-            where: { regulation_id: existing.id },
+            where: {
+              regulation_id: existing.id,
+              NOT: { version_name: { startsWith: "archive:" } },
+            },
           })) + 1,
         )
       : "1";

@@ -1049,12 +1049,43 @@ test("Phase 6 atomic events, normalization, immutable snapshots and rejected cap
     content_text:
       "Scope\n\nManufacturing process must be validated twice.\n\nReferences",
   };
+  // An isolated historical archive must not change the live version sequence or add an event.
+  await client.regulationVersion.create({
+    data: {
+      regulation_id: row.id,
+      version_name: "archive:" + first.content_hash,
+      document_url: first.document_url,
+      status: first.status,
+      content_snapshot: first.content_snapshot,
+      content_hash: first.content_hash,
+      source_hash: first.source_hash,
+      change_detected: "Isolated historical archive fixture",
+    },
+  });
   assert.equal(await writeRecord(client, "source-ema", changed), "updated");
   assert.equal(await writeRecord(client, "source-ema", changed), "existing");
   const events = await changeRepository(client).list(row.id);
   assert.equal(events.length, 2);
   assert.ok(events[0].change_types.includes("CAPTURE_DIFFERENCE"));
   assert.equal(events[0].severity, "LOW");
+  assert.equal(
+    (await client.regulation.findUniqueOrThrow({ where: { id: row.id } })).version,
+    "2",
+  );
+  const assessment = await client.changeAssessment.findFirstOrThrow({
+    where: { event_id: events[0].id },
+  });
+  const assessmentKey = {
+    event_id_policy_version: {
+      event_id: assessment.event_id,
+      policy_version: assessment.policy_version,
+    },
+  };
+  await assert.rejects(client.changeAssessment.update({
+    where: assessmentKey,
+    data: { category: "OVERWRITE" },
+  }));
+  await assert.rejects(client.changeAssessment.delete({ where: assessmentKey }));
   assert.equal(
     (
       await client.regulationVersion.findUniqueOrThrow({
@@ -1084,7 +1115,7 @@ test("Phase 6 atomic events, normalization, immutable snapshots and rejected cap
   );
   assert.equal(
     await client.regulationVersion.count({ where: { regulation_id: row.id } }),
-    2,
+    3,
   );
   await assert.rejects(
     client.regulationVersion.delete({ where: { id: first.id } }),

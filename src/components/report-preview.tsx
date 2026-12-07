@@ -141,6 +141,9 @@ function Changes({ data }: { data: Data }) {
   const sections = list(data.sections).map(object);
   return (
     <>
+      {present(data.reason || data.assessment_reason) && (
+        <p>{reportText(data.reason || data.assessment_reason)}</p>
+      )}
       {list(data.change_types).length > 0 && (
         <p>{list(data.change_types).map(reportText).join(" · ")}</p>
       )}
@@ -220,7 +223,11 @@ function Version({
 }) {
   return (
     <section className="report-version">
-      <h4>系统记录版本 v{reportText(data.version_name)}</h4>
+      <h4>
+        {String(data.version_name).startsWith("archive:")
+          ? "官方历史文件存档"
+          : "系统记录版本 v" + reportText(data.version_name)}
+      </h4>
       <p>
         发现时间：{reportTime(data.detected_at)} · 发布日期：
         {reportTime(data.publication_date, true)} · 状态：
