@@ -2,11 +2,11 @@ import { rotateCandidates } from "./rotation";
 import { retainCatalog } from "./catalog";
 import type { Db } from "../../db";
 import type { Adapter, Candidate } from "./types";
-import type { HtmlClient } from "./client";
+import type { HtmlClient, PdfClient } from "./client";
 import { writeRecord } from "./writer";
 import { acquireLock } from "../../scheduler/lock";
 import { healthFor, classifyFailure, safeError } from "../../scheduler/health";
-import { captureRecord } from "./document-capture";
+import { captureRecord, createPdfCaptureSession } from "./document-capture";
 import { archiveEmaHistory } from "../../changes/archive";
 import { parsePublishedHistory } from "../ema/parser";
 import {
@@ -53,6 +53,9 @@ async function runSource(
       "Official source Source missing or disabled; initialize sources first",
     );
   const started = new Date();
+  const captureDocument = createPdfCaptureSession(
+    "getPdf" in client ? (client as HtmlClient & PdfClient) : undefined,
+  );
   const result = {
     mode: options.mode,
     dry_run: !!options.dryRun,
@@ -330,6 +333,7 @@ async function runSource(
             normalized.data = await captureRecord(
               normalized.data,
               focusByUrl.get(candidate.url)?.source_metadata,
+              captureDocument,
             );
             normalized.data.source_metadata = {
               ...normalized.data.source_metadata,
@@ -409,6 +413,7 @@ async function runSource(
                 row.id,
                 normalized.data.canonical_url,
                 detail.html,
+                captureDocument,
               );
               result.warnings.push(
                 `${candidate.url}: official archive editions=${archive.editions}, appended=${archive.added}, verified pairs=${archive.verified_pairs}; historical upload, not a new regulatory event.`,

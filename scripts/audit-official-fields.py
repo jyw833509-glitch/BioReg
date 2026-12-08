@@ -11,6 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from pypdf import PdfReader
@@ -59,7 +60,25 @@ class VisibleText(HTMLParser):
         if not self.hidden:
             self.parts.append(text)
 
-def collect(url, full_text=False, force=False):
+def extract_pdf(data, full_text=False):
+    pdf = PdfReader(io.BytesIO(data))
+    # A blank user password is a publicly readable PDF, not a paywall.
+    if pdf.is_encrypted and not pdf.decrypt(''):
+        raise ValueError('encrypted_pdf_not_accessed')
+    page_count = len(pdf.pages)
+    if full_text and page_count > 150:
+        raise ValueError('full_text_exceeds_150_pages_not_truncated')
+    indexes = list(range(page_count)) if full_text else sorted(set(range(min(15, page_count))) | set(range(max(0, page_count-2), page_count)))
+    pages = [{'page': i+1, 'text': pdf.pages[i].extract_text() or ''} for i in indexes]
+    result = dict(kind='pdf', total_pages=page_count, inspected_pages=pages,
+                  text='\n'.join(p['text'] for p in pages))
+    if full_text:
+        result.update(complete=bool(pages) and all(len(p['text'].strip()) >= 20 for p in pages),
+                      unextractable_pages=[p['page'] for p in pages if len(p['text'].strip()) < 20],
+                      extractor='pypdf-6.3.0-all-pages-v1')
+    return result
+
+def collect(url, full_text=False, force=False, retried=False):
     key = hashlib.sha256((url + ('#full-text-v1' if full_text else '')).encode()).hexdigest()
     target = CACHE / (key + '.json')
     if target.exists() and not force:
@@ -89,22 +108,9 @@ def collect(url, full_text=False, force=False):
                 result['resolved_url'] = response.url
                 result['content_sha256'] = hashlib.sha256(data).hexdigest()
                 if data.startswith(b'%PDF-'):
-                    pdf = PdfReader(io.BytesIO(data))
-                    # A blank user password is a publicly readable PDF, not a paywall.
-                    if pdf.is_encrypted and not pdf.decrypt(''):
-                        raise ValueError('encrypted_pdf_not_accessed')
-                    page_count = len(pdf.pages)
-                    # Bounded metadata inspection, explicitly not a full-text capture.
-                    if full_text and page_count > 150:
-                        raise ValueError('full_text_exceeds_150_pages_not_truncated')
-                    indexes = list(range(page_count)) if full_text else sorted(set(range(min(15, page_count))) | set(range(max(0, page_count-2), page_count)))
-                    pages = [{'page': i+1, 'text': pdf.pages[i].extract_text() or ''} for i in indexes]
-                    text = '\n'.join(p['text'] for p in pages)
-                    result.update(kind='pdf', total_pages=page_count, inspected_pages=pages)
+                    result.update(extract_pdf(data, full_text))
+                    text = result['text']
                     if full_text:
-                        result['complete'] = all(len(p['text'].strip()) >= 20 for p in pages)
-                        result['unextractable_pages'] = [p['page'] for p in pages if len(p['text'].strip()) < 20]
-                        result['extractor'] = 'pypdf-6.3.0-all-pages-v1'
                         (CACHE / (key + '.pdf')).write_bytes(data)
                 elif content_type in ('text/html', 'application/xhtml+xml'):
                     html = data.decode(response.headers.get_content_charset() or 'utf-8', errors='replace')
@@ -121,6 +127,16 @@ def collect(url, full_text=False, force=False):
                 result.update(outcome='captured_for_review', text=text)
     except urllib.error.HTTPError as error:
         if error.code == 429:
+            raw = error.headers.get('Retry-After', '')
+            try:
+                wait = float(raw) if raw.isdigit() else max(0, (parsedate_to_datetime(raw) - datetime.now(timezone.utc)).total_seconds()) if raw else 15
+            except (ValueError, TypeError):
+                wait = 15
+            # One bounded retry for a complete PDF check, respecting server delay.
+            # Longer cooldowns and repeated limits stay explicitly incomplete.
+            if full_text and not retried and 0 <= wait <= 20:
+                time.sleep(max(1, wait))
+                return collect(url, full_text=True, force=True, retried=True)
             rate_limited_hosts.add(urllib.parse.urlsplit(url).hostname)
         result.update(outcome='restricted', reason='HTTP_' + str(error.code))
     except Exception as error:

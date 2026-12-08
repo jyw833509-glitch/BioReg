@@ -3,7 +3,10 @@ import { fingerprints, detectChange, documentCapture } from "./detect";
 import { normalizedText, normalizedUrl } from "./normalize";
 import { parsePublishedHistory } from "../connectors/ema/parser";
 import { date } from "../connectors/shared/normalizer";
-import { capturePdf } from "../connectors/shared/document-capture";
+import {
+  capturePdf,
+  type PdfCapture,
+} from "../connectors/shared/document-capture";
 
 export function replacementEvidence(text: string, number: string) {
   // The old official reference must occur in the same replacement statement.
@@ -20,12 +23,13 @@ export async function archiveEmaHistory(
   regulationId: string,
   family: string,
   html: string,
+  captureDocument: PdfCapture = capturePdf,
 ) {
   const editions = parsePublishedHistory(html, family);
   const records: Record<string, unknown>[] = [];
   for (const edition of editions) {
     const pdf = edition.attachments.find((u) => /\.pdf(?:\?|$)/i.test(u))!;
-    const { capture, text } = await capturePdf(
+    const { capture, text } = await captureDocument(
       pdf,
       family,
       edition.documentNumber,

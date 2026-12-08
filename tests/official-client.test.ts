@@ -1,6 +1,123 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { OfficialClient } from "../src/server/connectors/shared/client";
+import {
+  createPdfCaptureSession,
+  type PdfCapture,
+} from "../src/server/connectors/shared/document-capture";
+import { officialUrl } from "../src/server/connectors/shared/url";
+
+test("PDF download supports extensionless official media links and rejects HTML impersonating a PDF", async (t) => {
+  const request = t.mock.method(
+    globalThis,
+    "fetch",
+    async (_url: string, init: RequestInit) => {
+      assert.match(
+        String((init.headers as Record<string, string>).Accept),
+        /application\/pdf/,
+      );
+      return new Response("%PDF-1.7 public file", {
+        headers: { "Content-Type": "application/octet-stream" },
+      });
+    },
+  );
+  const client = new OfficialClient(
+    (u) => officialUrl(u, u, ["www.fda.gov"]),
+    0,
+  );
+  assert.equal(
+    (
+      await client.getPdf("https://www.fda.gov/media/159261/download")
+    ).bytes.toString(),
+    "%PDF-1.7 public file",
+  );
+  request.mock.mockImplementation(
+    async () =>
+      new Response("<h1>Login required</h1>", {
+        headers: { "Content-Type": "application/pdf" },
+      }),
+  );
+  await assert.rejects(
+    client.getPdf("https://www.fda.gov/media/1/download"),
+    /HTML\/error response rejected/,
+  );
+  assert.equal(request.mock.callCount(), 2);
+});
+
+test("PDF redirects stay official and PDF rate limits defer subsequent HTML requests", async (t) => {
+  const request = t.mock.method(
+    globalThis,
+    "fetch",
+    async () =>
+      new Response(null, {
+        status: 302,
+        headers: { Location: "https://untrusted.example/file.pdf" },
+      }),
+  );
+  const client = new OfficialClient(
+    (u, base) => officialUrl(u, base || u, ["www.ema.europa.eu"]),
+    0,
+    1000,
+    0,
+  );
+  await assert.rejects(
+    client.getPdf("https://www.ema.europa.eu/file.pdf"),
+    /not an allowed official/,
+  );
+  request.mock.mockImplementation(
+    async () =>
+      new Response(null, { status: 429, headers: { "Retry-After": "60" } }),
+  );
+  await assert.rejects(
+    client.getPdf("https://www.ema.europa.eu/file.pdf"),
+    /HTTP 429/,
+  );
+  await assert.rejects(
+    client.get("https://www.ema.europa.eu/guideline"),
+    /cooldown/,
+  );
+  assert.equal(request.mock.callCount(), 2);
+});
+
+test("one source run reuses PDF extraction without sharing mutable version evidence or stale cross-run cache", async () => {
+  let calls = 0;
+  const capture: PdfCapture = async (url, family) => {
+    calls++;
+    return {
+      text: "official text",
+      capture: {
+        source_url: url,
+        family_url: family,
+        sha256: "a".repeat(64),
+        text_sha256: "b".repeat(64),
+        extractor: "test",
+        complete: true,
+        total_pages: 1,
+        pages: [{ page: 1, text: "official text" }],
+        captured_at: "2026-12-08",
+      },
+    };
+  };
+  const session = createPdfCaptureSession(undefined, capture);
+  const first = await session(
+    "https://www.ema.europa.eu/file.pdf",
+    "https://www.ema.europa.eu/family",
+  );
+  first.capture.supersedes = [
+    { url: "old", evidence_url: "new", quote: "replaces old" },
+  ];
+  const second = await session(
+    "https://www.ema.europa.eu/file.pdf",
+    "https://www.ema.europa.eu/family",
+  );
+  assert.equal(second.capture.supersedes, undefined);
+  assert.equal(calls, 1);
+  await createPdfCaptureSession(undefined, capture)(
+    "https://www.ema.europa.eu/file.pdf",
+    "https://www.ema.europa.eu/family",
+  );
+  assert.equal(calls, 2);
+});
 
 test("HTTP 200 denial pages are rejected even without Content-Type and never retried", async (t) => {
   const request = t.mock.method(globalThis, "fetch", async () => {

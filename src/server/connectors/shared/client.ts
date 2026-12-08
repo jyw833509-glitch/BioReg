@@ -2,6 +2,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export interface HtmlClient {
   get(url: string): Promise<{ html: string; url: string }>;
 }
+export interface PdfClient {
+  getPdf(url: string): Promise<{ bytes: Buffer; url: string }>;
+}
 export class OfficialClient implements HtmlClient {
   private lastRequest = 0;
   private cooldown = new Map<string, number>();
@@ -12,12 +15,22 @@ export class OfficialClient implements HtmlClient {
     private retries = 2,
   ) {}
   async get(input: string) {
+    const { html, url } = await this.load(input);
+    return { html, url };
+  }
+  async getPdf(input: string) {
+    const { bytes, url } = await this.load(input, true);
+    return { bytes, url };
+  }
+  private async load(input: string, pdf = false) {
     let url = this.canonicalUrl(input);
     attempts: for (let attempt = 0; attempt <= this.retries; attempt++) {
       try {
         for (let redirects = 0; redirects <= 5; redirects++) {
           if ((this.cooldown.get(new URL(url).hostname) || 0) > Date.now())
-            throw new Error("official source HTTP 429 cooldown; remaining host requests deferred");
+            throw new Error(
+              "official source HTTP 429 cooldown; remaining host requests deferred",
+            );
           await sleep(
             Math.max(0, this.delay - (Date.now() - this.lastRequest)),
           );
@@ -28,7 +41,9 @@ export class OfficialClient implements HtmlClient {
             headers: {
               "User-Agent":
                 "BioRegRadar/0.4 (public official source guidance research; sequential low-rate requests)",
-              Accept: "text/html, application/json",
+              Accept: pdf
+                ? "application/pdf, application/octet-stream;q=0.9, */*;q=0.8"
+                : "text/html, application/json",
             },
           });
           if ([301, 302, 303, 307, 308].includes(response.status)) {
@@ -42,7 +57,12 @@ export class OfficialClient implements HtmlClient {
             await response.body?.cancel();
             if (response.status === 429) {
               const raw = response.headers.get("retry-after");
-              const ms = raw && /^\d+$/.test(raw) ? Number(raw) * 1000 : raw ? Date.parse(raw) - Date.now() : 15000;
+              const ms =
+                raw && /^\d+$/.test(raw)
+                  ? Number(raw) * 1000
+                  : raw
+                    ? Date.parse(raw) - Date.now()
+                    : 15000;
               const wait = Number.isFinite(ms) ? Math.max(1000, ms) : 15000;
               this.cooldown.set(new URL(url).hostname, Date.now() + wait);
               if (attempt === 0 && this.retries > 0 && wait <= 30000) {
@@ -55,6 +75,7 @@ export class OfficialClient implements HtmlClient {
           const contentType = response.headers.get("content-type");
           if (
             contentType &&
+            !pdf &&
             !/(text\/html|application\/json)/i.test(contentType)
           ) {
             await response.body?.cancel();
@@ -67,13 +88,21 @@ export class OfficialClient implements HtmlClient {
             const { value, done } = await reader.read();
             if (done) break;
             size += value.length;
-            if (size > 5_000_000) {
+            if (size > (pdf ? 20_000_000 : 5_000_000)) {
               await reader.cancel();
-              throw new Error("official source HTML exceeds size limit");
+              throw new Error("official source document exceeds size limit");
             }
             parts.push(value);
           }
           const bytes = Buffer.concat(parts);
+          if (pdf) {
+            // A download URL or Content-Type alone is not proof of a PDF.
+            if (bytes.subarray(0, 5).toString() !== "%PDF-")
+              throw new Error(
+                "Expected official source PDF; HTML/error response rejected",
+              );
+            return { bytes, url, html: "" };
+          }
           const charset =
             response.headers
               .get("content-type")
@@ -94,7 +123,7 @@ export class OfficialClient implements HtmlClient {
             throw new Error("Access verification page; no bypass attempted");
           if (!contentType)
             throw new Error("Expected official source Content-Type");
-          return { html, url };
+          return { html, url, bytes };
         }
       } catch (error) {
         // Do not retry access denials, CAPTCHA or permanent HTTP failures.

@@ -3841,5 +3841,19 @@
     "model": "Qwen/Qwen3-8B-GGUF",
     "revision": "7c41481f57cb95916b40956ab2f0b139b296d974",
     "reviewed_sha256": "364976630862ce0e95cdaf046e3476a1213952e079a5b67fbe35f28e811ca7e1"
+  },
+  {
+    "original": "Content and Format of INDs for Phase 1 Studies of Drugs, Including Well-Characterized, Therapeutic, Biotechnology-Derived Products. Questions and Answers",
+    "translation": "药物（包括特性明确的治疗性生物技术衍生产品）1期研究的临床试验新药申请（INDs）的内容和格式：问答",
+    "model": "Qwen/Qwen3-8B-GGUF",
+    "revision": "7c41481f57cb95916b40956ab2f0b139b296d974",
+    "reviewed_sha256": "30640647fe851f0807027a2922ba9781e8406650a29fff654afc89b00f7acace"
+  },
+  {
+    "original": "Content and Format of Investigational New Drug Applications (INDs) for Phase 1 Studies of Drugs, Including Well-Characterized, Therapeutic, Biotechnology-derived Products",
+    "translation": "药物（包括特性明确的治疗性生物技术衍生产品）1期研究的临床试验新药申请（INDs）的内容和格式",
+    "model": "Qwen/Qwen3-8B-GGUF",
+    "revision": "7c41481f57cb95916b40956ab2f0b139b296d974",
+    "reviewed_sha256": "c831ff449628bd43aa8156332c52864068b44320ffdfb4b590fc3f690ee02d37"
   }
 ]
