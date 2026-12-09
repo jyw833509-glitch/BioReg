@@ -6,6 +6,71 @@ import {
   type PdfCapture,
 } from "../src/server/connectors/shared/document-capture";
 import { officialUrl } from "../src/server/connectors/shared/url";
+import { storedDocument } from "../src/server/connectors/shared/stored-document";
+import { classifyFailure, healthFor } from "../src/server/scheduler/health";
+import type { Regulation } from "../src/generated/prisma/client";
+
+test("known PDF fallback keeps prior official facts and records the failed page without copying lifecycle fields", () => {
+  const row = {
+    id: "fixture",
+    source_id: "source-fda",
+    regulator: "FDA",
+    is_mock: false,
+    canonical_url:
+      "https://www.fda.gov/regulatory-information/search-fda-guidance-documents/fixture",
+    pdf_url: "https://www.fda.gov/media/1/download",
+    title_original: "Therapeutic protein quality",
+    title_zh: "治疗性蛋白质量",
+    publication_date: new Date("2005-01-01"),
+    version: "3",
+    created_at: new Date(),
+    updated_at: new Date(),
+    source_metadata: {
+      metadata_verified: true,
+      bioreg_document_capture: { sha256: "a".repeat(64) },
+    },
+  } as unknown as Regulation;
+  const next = storedDocument(row, "official source HTTP 401");
+  assert.equal(next.title_original, row.title_original);
+  assert.equal(next.publication_date, row.publication_date);
+  for (const key of ["id", "source_id", "version", "created_at", "updated_at"])
+    assert.equal(key in next, false);
+  const page = next.source_metadata?.bioreg_page_check as Record<
+    string,
+    unknown
+  >;
+  assert.equal(page.status, "INCOMPLETE");
+  assert.match(String(page.reason), /HTTP 401/);
+  assert.equal(page.scope, "known_pdf_only_metadata_not_reverified");
+  assert.throws(
+    () =>
+      storedDocument(
+        { ...row, pdf_url: "https://untrusted.example/file.pdf" },
+        "failed",
+      ),
+    /not an allowed official/,
+  );
+  assert.throws(
+    () => storedDocument({ ...row, is_mock: true }, "failed"),
+    /No previously indexed/,
+  );
+});
+
+test("official access restrictions keep runtime limitation health even when known PDFs remain readable", () => {
+  assert.equal(
+    classifyFailure(["official source HTTP 401"]),
+    "RUNTIME_SOURCE_LIMITATION",
+  );
+  assert.equal(
+    classifyFailure(["Official PDF capture incomplete: HTTP_429"]),
+    "RUNTIME_SOURCE_LIMITATION",
+  );
+  assert.equal(
+    healthFor("PARTIAL_SUCCESS", ["official source HTTP 401"]),
+    "DEGRADED",
+  );
+  assert.equal(healthFor("FAILED", ["official source HTTP 401"]), "DEGRADED");
+});
 
 test("PDF download supports extensionless official media links and rejects HTML impersonating a PDF", async (t) => {
   const request = t.mock.method(

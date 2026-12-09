@@ -7,6 +7,7 @@ import { writeRecord } from "./writer";
 import { acquireLock } from "../../scheduler/lock";
 import { healthFor, classifyFailure, safeError } from "../../scheduler/health";
 import { captureRecord, createPdfCaptureSession } from "./document-capture";
+import { storedDocument } from "./stored-document";
 import { archiveEmaHistory } from "../../changes/archive";
 import { parsePublishedHistory } from "../ema/parser";
 import {
@@ -295,25 +296,62 @@ async function runSource(
       try {
         let detail;
         let selected = candidate;
+        let normalized: ReturnType<Adapter["read"]> | undefined;
+        let pageFailure: string | null = null;
         try {
           detail = candidate.document
             ? { html: "", url: candidate.url }
             : await client.get(candidate.url);
         } catch (error) {
-          if (!candidate.fallbackDocument) throw error;
-          result.records_failed++;
-          result.errors.push(
-            `${candidate.url}: ${safeError(error)}; indexing verified catalog metadata only`,
-          );
-          selected = { ...candidate, document: candidate.fallbackDocument };
-          detail = { html: "", url: candidate.url };
+          if (!candidate.fallbackDocument) {
+            const stored =
+              options.captureDocuments && focusByUrl.has(candidate.url)
+                ? await db.regulation.findFirst({
+                    where: {
+                      source_id: source.id,
+                      canonical_url: candidate.url,
+                      is_mock: false,
+                    },
+                  })
+                : null;
+            if (!stored?.pdf_url) throw error;
+            pageFailure = safeError(error);
+            normalized = {
+              data: storedDocument(stored, pageFailure),
+              relevant: true,
+              warnings: [],
+            };
+            result.records_failed++;
+            result.errors.push(
+              `${candidate.url}: ${pageFailure}; known official PDF recheck only; page metadata not reverified`,
+            );
+            detail = { html: "", url: candidate.url };
+          } else {
+            result.records_failed++;
+            result.errors.push(
+              `${candidate.url}: ${safeError(error)}; indexing verified catalog metadata only`,
+            );
+            selected = { ...candidate, document: candidate.fallbackDocument };
+            detail = { html: "", url: candidate.url };
+          }
         }
-        const normalized = adapter.read(
+        normalized ||= adapter.read(
           detail.html,
           detail.url,
           selected,
           candidate.sourcePage || adapter.pages[0],
         );
+        if (!pageFailure && detail.html)
+          normalized.data.source_metadata = {
+            ...normalized.data.source_metadata,
+            bioreg_page_check: {
+              status: "CHECKED",
+              checked_at: new Date().toISOString(),
+              url: detail.url,
+              reason: null,
+              scope: "official_page",
+            },
+          };
         result.warnings.push(
           ...normalized.warnings.map((w) => `${candidate.url}: ${w}`),
         );
@@ -338,7 +376,15 @@ async function runSource(
             normalized.data.source_metadata = {
               ...normalized.data.source_metadata,
               bioreg_monitor: JSON.parse(
-                JSON.stringify(nextMonitor(previous, true, null)),
+                JSON.stringify(
+                  nextMonitor(
+                    previous,
+                    true,
+                    pageFailure
+                      ? `Official PDF checked; landing page metadata not reverified: ${pageFailure}`
+                      : null,
+                  ),
+                ),
               ),
             };
             result.focus_checked++;

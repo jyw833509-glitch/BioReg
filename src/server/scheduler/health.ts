@@ -2,7 +2,7 @@ import type { SourceHealth } from "../../generated/prisma/client";
 export function classifyFailure(errors: string[]) {
   const message = errors.join(" ");
   if (
-    /HTTP (?:202|403|412|429)|verification|access denied|captcha|challenge|Sorry\s*-/i.test(
+    /HTTP[_ ](?:202|401|403|412|429)|verification|access denied|captcha|challenge|Sorry\s*-/i.test(
       message,
     )
   )
@@ -20,7 +20,7 @@ export function healthFor(status: string, errors: string[]): SourceHealth {
   if (status === "SUCCESS") return "HEALTHY";
   if (
     status === "PARTIAL_SUCCESS" ||
-    /HTTP (?:202|403|412|429)|verification|access denied|captcha|challenge|Sorry\s*-/i.test(
+    /HTTP[_ ](?:202|401|403|412|429)|verification|access denied|captcha|challenge|Sorry\s*-/i.test(
       errors.join(" "),
     )
   )
